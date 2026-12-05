@@ -26,8 +26,18 @@ Deno.serve(async (req) => {
   if (!input || !uuid.test(input.chat) || !uuid.test(input.request) ||
       typeof input.body !== "string" || !input.body.trim() || input.body.length > 4096)
     return reply("TEXTO_INVALIDO", 400);
+  const { data: profile, error: profileError } = await db.from("siim_profiles")
+    .select("display_name").eq("user_id", user.id).eq("active", true).maybeSingle();
+  if (profileError) return reply("PERFIL_INDISPONIVEL", 503);
+  const firstName = profile?.display_name?.trim().split(/\s+/u)[0];
+  if (!firstName) return reply("NOME_DO_ATENDENTE_AUSENTE", 409);
+  const name = firstName === firstName.toLocaleUpperCase("pt-BR")
+    ? firstName[0] + firstName.slice(1).toLocaleLowerCase("pt-BR")
+    : firstName;
+  const signedBody = name + ":\n" + input.body.trim();
+  if (signedBody.length > 4096) return reply("TEXTO_INVALIDO", 400);
   const { data: reservation, error: refused } = await db.rpc("siim_wa_reserve", {
-    p_actor: user.id, p_chat: input.chat, p_request: input.request, p_body: input.body.trim(),
+    p_actor: user.id, p_chat: input.chat, p_request: input.request, p_body: signedBody,
   });
   if (refused) {
     const known = ["SEM_PERMISSAO","JANELA_ENCERRADA","LIMITE_DE_ENVIO","ENVIO_JA_REGISTRADO","REQUISICAO_INVALIDA"];
@@ -41,7 +51,7 @@ Deno.serve(async (req) => {
       method: "POST", signal: AbortSignal.timeout(12000),
       headers: { Authorization: "Bearer " + reservation.token, "Content-Type": "application/json" },
       body: JSON.stringify({ messaging_product: "whatsapp", to: reservation.to, type: "text",
-        text: { body: input.body.trim(), preview_url: false } }),
+        text: { body: signedBody, preview_url: false } }),
     });
     const data = await response.json();
     if (response.ok && typeof data.messages?.[0]?.id === "string" && data.messages[0].id.startsWith("wamid.")) {
